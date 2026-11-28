@@ -1,0 +1,11 @@
+{
+  "name": "waywardagents",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bash scripts/build.sh",
+    "validate": "node scripts/validate-artifact.mjs",
+    "dev": "node --experimental-sqlite scripts/dev-server.mjs",
+    "test": "node --experimental-sqlite scripts/test.mjs"
+  }
+}
