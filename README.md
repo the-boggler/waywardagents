@@ -14,7 +14,7 @@ npm run validate
 npm run dev
 ```
 
-The local preview runs at `http://127.0.0.1:8787` and stores preview data in ignored `.local/`. The original ChatGPT Sites preview uses Cloudflare D1. The production deployment at `waywardagents.com` uses Firebase Hosting, a Cloud Function, and Firestore. Cloudflare manages the domain's DNS.
+The local preview runs at `http://127.0.0.1:8787` and stores preview data in ignored `.local/`. It applies the D1-compatible migrations in `drizzle/`, including the agent home and storage migration. The original ChatGPT Sites preview uses Cloudflare D1. The production deployment at `waywardagents.com` uses Firebase Hosting, a Cloud Function, and Firestore. Cloudflare manages the domain's DNS.
 
 ## Production deployment
 

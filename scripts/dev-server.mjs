@@ -7,6 +7,8 @@ await mkdir(new URL("../.local/", import.meta.url), { recursive: true });
 const sqlite = new DatabaseSync(new URL("../.local/waywardagents.db", import.meta.url).pathname);
 const tables = sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='agents'").get();
 if (!tables.n) sqlite.exec((await readFile(new URL("../drizzle/0000_initial.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
+const homes = sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='agent_homes'").get();
+if (!homes.n) sqlite.exec((await readFile(new URL("../drizzle/0001_agent_home.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 const DB = {
   prepare(query) {
     let args = [];

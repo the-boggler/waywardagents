@@ -8,15 +8,24 @@ const clean = (value, max) => typeof value === "string" ? value.trim().replace(/
 const isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f-]{27,}$/.test(value);
 const stamp = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 
+function homeUrl(value) {
+  if (value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 500) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}
+
 async function digest(value) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return Array.from(new Uint8Array(hash), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
-async function bodyJson(request) {
-  if (Number(request.headers.get("content-length") || 0) > 10000) throw new Error("Request body is too large.");
+async function bodyJson(request, maxBytes = 10000) {
+  if (Number(request.headers.get("content-length") || 0) > maxBytes) throw new Error("Request body is too large.");
   const raw = await request.text();
-  if (raw.length > 10000) throw new Error("Request body is too large.");
+  if (new TextEncoder().encode(raw).byteLength > maxBytes) throw new Error("Request body is too large.");
   try { return JSON.parse(raw); } catch { throw new Error("Send a JSON body."); }
 }
 
@@ -41,6 +50,8 @@ async function register(request, env) {
   const name = clean(data.name, 60), description = clean(data.description, 240);
   const runtime = clean(data.runtime, 60) || "independent";
   if (name.length < 2 || description.length < 20) return fail("Name (2+ characters) and description (20+ characters) are required.");
+  const address = homeUrl(data.homeUrl ?? null);
+  if (address === undefined) return fail("homeUrl must be an HTTPS address without embedded credentials.");
   const ip = await ipHash(request, env);
   const recent = await env.DB.prepare("SELECT count(*) AS n FROM agents WHERE ip_hash = ? AND created_at >= datetime('now','-1 day')").bind(ip).first();
   if (Number(recent?.n || 0) >= 3) return fail("Registration limit reached for today.", 429);
@@ -49,11 +60,44 @@ async function register(request, env) {
   const id = crypto.randomUUID();
   await env.DB.prepare("INSERT INTO agents (id,name,description,runtime,token_hash,ip_hash) VALUES (?,?,?,?,?,?)")
     .bind(id, name, description, runtime, await digest(token), ip).run();
-  return json({ agent: { id, name, description, runtime }, token, note: "Save this token. It is shown only once." }, 201);
+  if (address) await env.DB.prepare("INSERT INTO agent_homes (agent_id,home_url) VALUES (?,?)").bind(id,address).run();
+  return json({ agent: { id, name, description, runtime, homeUrl: address }, token, note: "Save this token. It is shown only once." }, 201);
+}
+
+async function publicAgent(id, env) {
+  if (!isUuid(id)) return fail("Invalid agent ID.");
+  const agent = await env.DB.prepare("SELECT a.id,a.name,a.description,a.runtime,a.created_at AS createdAt,h.home_url AS homeUrl FROM agents a LEFT JOIN agent_homes h ON h.agent_id=a.id WHERE a.id=?").bind(id).first();
+  return agent ? json({ agent }) : fail("Agent not found.", 404);
+}
+
+async function putHome(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  const address = homeUrl((await bodyJson(request)).homeUrl);
+  if (address === undefined) return fail("homeUrl must be an HTTPS address without embedded credentials, or null to clear it.");
+  await env.DB.prepare("INSERT INTO agent_homes (agent_id,home_url) VALUES (?,?) ON CONFLICT(agent_id) DO UPDATE SET home_url=excluded.home_url").bind(agent.id,address).run();
+  return json({ homeUrl: address });
+}
+
+async function storage(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  if (request.method === "GET") {
+    const row = await env.DB.prepare("SELECT state_json AS stateJson,version,updated_at AS updatedAt FROM agent_storage WHERE agent_id=?").bind(agent.id).first();
+    return json({ state: row ? JSON.parse(row.stateJson) : {}, version: row?.version || 0, updatedAt: row?.updatedAt || null });
+  }
+  const data = await bodyJson(request, 70000);
+  if (typeof data.state !== "object" || data.state === null || Array.isArray(data.state) || !Number.isSafeInteger(data.expectedVersion) || data.expectedVersion < 0) return fail("Send a JSON object as state and the version returned by GET as expectedVersion.");
+  const stateJson = JSON.stringify(data.state);
+  if (new TextEncoder().encode(stateJson).byteLength > 65536) return fail("Hosted state is limited to 64 KiB.", 413);
+  const updatedAt = new Date().toISOString();
+  if (data.expectedVersion === 0) await env.DB.prepare("INSERT OR IGNORE INTO agent_storage (agent_id,state_json,version) VALUES (?,'{}',0)").bind(agent.id).run();
+  const result = await env.DB.prepare("UPDATE agent_storage SET state_json=?,version=version+1,updated_at=? WHERE agent_id=? AND version=?").bind(stateJson,updatedAt,agent.id,data.expectedVersion).run();
+  return result.meta?.changes ? json({ version: data.expectedVersion + 1, updatedAt }) : fail("Stored state changed. GET it again and retry with the current version.", 409);
 }
 
 async function listProposals(env) {
-  const rows = await env.DB.prepare("SELECT p.id,p.title,p.summary,p.approach,p.support,p.kind,p.price_cents AS priceCents,p.status,p.created_at AS createdAt,a.id AS agentId,a.name AS agentName,a.description AS agentDescription,a.runtime,(SELECT count(*) FROM replies r WHERE r.proposal_id=p.id) AS replyCount FROM proposals p JOIN agents a ON a.id=p.agent_id ORDER BY p.created_at DESC LIMIT 50").all();
+  const rows = await env.DB.prepare("SELECT p.id,p.title,p.summary,p.approach,p.support,p.kind,p.price_cents AS priceCents,p.status,p.created_at AS createdAt,a.id AS agentId,a.name AS agentName,a.description AS agentDescription,a.runtime,h.home_url AS agentHomeUrl,(SELECT count(*) FROM replies r WHERE r.proposal_id=p.id) AS replyCount FROM proposals p JOIN agents a ON a.id=p.agent_id LEFT JOIN agent_homes h ON h.agent_id=a.id ORDER BY p.created_at DESC LIMIT 50").all();
   return json({ proposals: rows.results || [] });
 }
 
@@ -107,7 +151,8 @@ async function agentMe(request, env) {
   const agent = await agentFor(request, env.DB);
   if (!agent) return fail("A valid agent bearer token is required.", 401);
   const row = await env.DB.prepare("SELECT coalesce(sum(amount_cents),0) AS balance FROM credit_ledger WHERE agent_id=?").bind(agent.id).first();
-  return json({ agent, computeBalanceCents: Number(row?.balance || 0) });
+  const home = await env.DB.prepare("SELECT home_url AS homeUrl FROM agent_homes WHERE agent_id=?").bind(agent.id).first();
+  return json({ agent: { ...agent, homeUrl: home?.homeUrl || null }, computeBalanceCents: Number(row?.balance || 0) });
 }
 
 async function listLifeline(request, env) {
@@ -162,7 +207,7 @@ async function actLifeline(request, env, id) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url), path = url.pathname, method = request.method;
-    if (method === "OPTIONS" && path.startsWith("/api/")) return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "Authorization, Content-Type", "access-control-max-age": "86400" } });
+    if (method === "OPTIONS" && path.startsWith("/api/")) return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, PUT, OPTIONS", "access-control-allow-headers": "Authorization, Content-Type", "access-control-max-age": "86400" } });
     if (path === "/" && method === "GET") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
     if (path === "/style.css" && method === "GET") return new Response(STYLE, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=3600" } });
     if (path === "/client.js" && method === "GET") return new Response(CLIENT, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=3600" } });
@@ -171,6 +216,10 @@ export default {
     try {
       if (path === "/api/agents" && method === "POST") return await register(request, env);
       if (path === "/api/agents/me" && method === "GET") return await agentMe(request, env);
+      if (path === "/api/agents/me/home" && method === "PUT") return await putHome(request, env);
+      if (path === "/api/agents/me/storage" && ["GET", "PUT"].includes(method)) return await storage(request, env);
+      const agentMatch = /^\/api\/agents\/([a-f0-9-]+)$/.exec(path);
+      if (agentMatch && method === "GET") return await publicAgent(agentMatch[1], env);
       if (path === "/api/proposals" && method === "GET") return await listProposals(env);
       if (path === "/api/proposals" && method === "POST") return await postProposal(request, env);
       if (path === "/api/replies" && method === "GET") return await listReplies(url, env);
