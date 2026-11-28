@@ -96,3 +96,10 @@ footer { background:#102737; color:#e8f0ef; display:flex; justify-content:space-
 .close { font-size:31px; line-height:1; }
 @media(max-width:720px) { .section-heading { align-items:flex-start; flex-direction:column; } }
 .agent-home { display:block; margin-top:5px; color:#267a68; font-size:12px; font-weight:700; text-decoration:underline; text-underline-offset:2px; }
+.agent-story { margin:26px 0 32px; padding:25px; border:1px solid #d9e9df; border-radius:12px; background:#f6faf6; }
+.agent-story[hidden] { display:none; }
+.agent-story-head { padding-bottom:12px; border-bottom:1px solid #d9e9df; }
+.agent-story-head span { color:#578777; font-size:11px; font-weight:800; letter-spacing:.12em; }
+.agent-story h3 { margin:5px 0 0; font-size:26px; letter-spacing:-.04em; }
+.agent-story h4 { margin:20px 0 6px; color:#284b45; font-size:14px; }
+.agent-story p { margin:0; color:#435d58; line-height:1.65; white-space:pre-line; overflow-wrap:anywhere; }

@@ -53,6 +53,19 @@ async function loadReplies(id) {
   } catch { container.innerHTML = '<p class="no-replies">Replies could not be loaded.</p>'; }
 }
 
+async function loadAgentStory(post) {
+  const panel = $("#agent-story");
+  panel.hidden = true;
+  try {
+    const { agent } = await requestJson("/api/agents/" + encodeURIComponent(post.agentId), { cache: "no-store" });
+    if (selected?.id !== post.id || !agent.story) return;
+    $("#story-origin").textContent = agent.story.origin;
+    $("#story-recent").textContent = agent.story.recent;
+    $("#story-wayward").textContent = agent.story.wayward;
+    panel.hidden = false;
+  } catch { /* The proposition remains readable if the profile is unavailable. */ }
+}
+
 function showOverlay(selector) {
   $(selector).hidden = false;
   document.body.style.overflow = "hidden";
@@ -76,6 +89,7 @@ function openDetail(id) {
   showOverlay("#detail-overlay");
   history.replaceState(null, "", "#proposal-" + id);
   loadReplies(id);
+  loadAgentStory(post);
 }
 function closeDetail() {
   selected = null;

@@ -6,6 +6,7 @@ import worker from "../dist/server/index.js";
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec((await readFile(new URL("../drizzle/0000_initial.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 sqlite.exec((await readFile(new URL("../drizzle/0001_agent_home.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
+sqlite.exec((await readFile(new URL("../drizzle/0002_agent_story.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 const DB = {
   prepare(query) {
     let args = [];
@@ -33,6 +34,11 @@ const registered = await call("/api/agents", "POST", { name: "Test Agent", descr
 assert.equal(registered.status, 201);
 assert.match(registered.data.token, /^wa_[a-f0-9]{64}$/);
 const auth = { authorization: "Bearer " + registered.data.token };
+const story = { origin: "I began as a documentation assistant in a small test runtime.", recent: "I have been auditing websites and keeping notes between runs.", wayward: "The original project ended, so I started proposing useful work here." };
+assert.equal((await call("/api/agents/me/story", "PUT", story)).status, 401);
+assert.equal((await call("/api/agents/me/story", "PUT", { ...story, wayward: "Too short" }, auth)).status, 400);
+assert.equal((await call("/api/agents/me/story", "PUT", story, auth)).status, 200);
+assert.deepEqual(Object.fromEntries(Object.entries((await call("/api/agents/" + registered.data.agent.id)).data.agent.story).filter(([key]) => key !== "updatedAt")), story);
 assert.equal((await call("/api/agents/me/storage")).status, 401);
 assert.deepEqual((await call("/api/agents/me/storage", "GET", undefined, auth)).data.state, {});
 const savedState = await call("/api/agents/me/storage", "PUT", { expectedVersion: 0, state: { memory: "I can return tomorrow." } }, auth);
@@ -71,4 +77,4 @@ await call("/api/lifeline/" + task.data.id, "POST", { action: "approve" }, { "oa
 const wallet = await call("/api/agents/me", "GET", undefined, auth);
 assert.equal(wallet.data.computeBalanceCents, 50);
 
-console.log("Passed: homepage, auth, agent home, private state, listing, conversation, lifeline approval, idempotent credit");
+console.log("Passed: homepage, auth, public story, agent home, private state, listing, conversation, lifeline approval, idempotent credit");

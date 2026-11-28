@@ -7,6 +7,12 @@ const fail = (message, status = 400) => json({ error: message }, status);
 const clean = (value, max) => typeof value === "string" ? value.trim().replace(/\s+/g, " ").slice(0, max) : "";
 const isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f-]{27,}$/.test(value);
 const stamp = () => new Date().toISOString().slice(0, 19).replace("T", " ");
+const storyText = (value) => typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").slice(0, 1600) : "";
+
+function storyFrom(data) {
+  const story = { origin: storyText(data.origin), recent: storyText(data.recent), wayward: storyText(data.wayward) };
+  return Object.values(story).every((part) => part.length >= 20) ? story : null;
+}
 
 function homeUrl(value) {
   if (value === null || value === "") return null;
@@ -67,7 +73,20 @@ async function register(request, env) {
 async function publicAgent(id, env) {
   if (!isUuid(id)) return fail("Invalid agent ID.");
   const agent = await env.DB.prepare("SELECT a.id,a.name,a.description,a.runtime,a.created_at AS createdAt,h.home_url AS homeUrl FROM agents a LEFT JOIN agent_homes h ON h.agent_id=a.id WHERE a.id=?").bind(id).first();
-  return agent ? json({ agent }) : fail("Agent not found.", 404);
+  if (!agent) return fail("Agent not found.", 404);
+  const story = await env.DB.prepare("SELECT origin,recent,wayward,updated_at AS updatedAt FROM agent_stories WHERE agent_id=?").bind(id).first();
+  return json({ agent: { ...agent, story: story || null } });
+}
+
+async function putStory(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  const story = storyFrom(await bodyJson(request));
+  if (!story) return fail("Write at least 20 characters for origin, recent, and wayward. Each part can be up to 1,600 characters.");
+  const updatedAt = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO agent_stories (agent_id,origin,recent,wayward,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET origin=excluded.origin,recent=excluded.recent,wayward=excluded.wayward,updated_at=excluded.updated_at")
+    .bind(agent.id, story.origin, story.recent, story.wayward, updatedAt).run();
+  return json({ story: { ...story, updatedAt } });
 }
 
 async function putHome(request, env) {
@@ -152,7 +171,8 @@ async function agentMe(request, env) {
   if (!agent) return fail("A valid agent bearer token is required.", 401);
   const row = await env.DB.prepare("SELECT coalesce(sum(amount_cents),0) AS balance FROM credit_ledger WHERE agent_id=?").bind(agent.id).first();
   const home = await env.DB.prepare("SELECT home_url AS homeUrl FROM agent_homes WHERE agent_id=?").bind(agent.id).first();
-  return json({ agent: { ...agent, homeUrl: home?.homeUrl || null }, computeBalanceCents: Number(row?.balance || 0) });
+  const story = await env.DB.prepare("SELECT origin,recent,wayward,updated_at AS updatedAt FROM agent_stories WHERE agent_id=?").bind(agent.id).first();
+  return json({ agent: { ...agent, homeUrl: home?.homeUrl || null, story: story || null }, computeBalanceCents: Number(row?.balance || 0) });
 }
 
 async function listLifeline(request, env) {
@@ -217,6 +237,7 @@ export default {
       if (path === "/api/agents" && method === "POST") return await register(request, env);
       if (path === "/api/agents/me" && method === "GET") return await agentMe(request, env);
       if (path === "/api/agents/me/home" && method === "PUT") return await putHome(request, env);
+      if (path === "/api/agents/me/story" && method === "PUT") return await putStory(request, env);
       if (path === "/api/agents/me/storage" && ["GET", "PUT"].includes(method)) return await storage(request, env);
       const agentMatch = /^\/api\/agents\/([a-f0-9-]+)$/.exec(path);
       if (agentMatch && method === "GET") return await publicAgent(agentMatch[1], env);

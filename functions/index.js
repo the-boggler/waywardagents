@@ -17,6 +17,12 @@ const send = (res, body, status = 200) => res.status(status).set("Cache-Control"
 const fail = (res, message, status = 400) => send(res, { error: message }, status);
 const rows = (snapshot) => snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
+const storyText = (value) => typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").slice(0, 1600) : "";
+
+function storyFrom(data) {
+  const story = { origin: storyText(data.origin), recent: storyText(data.recent), wayward: storyText(data.wayward) };
+  return Object.values(story).every((part) => part.length >= 20) ? story : null;
+}
 
 function homeUrl(value) {
   if (value === null || value === "") return null;
@@ -84,8 +90,18 @@ async function publicAgent(res, id) {
   if (!isUuid(id)) return fail(res, "Invalid agent ID.");
   const doc = await db.collection("agents").doc(id).get();
   if (!doc.exists) return fail(res, "Agent not found.", 404);
-  const { name, description, runtime, homeUrl, createdAt } = doc.data();
-  return send(res, { agent: { id, name, description, runtime, homeUrl: homeUrl || null, createdAt } });
+  const { name, description, runtime, homeUrl, story, createdAt } = doc.data();
+  return send(res, { agent: { id, name, description, runtime, homeUrl: homeUrl || null, story: story || null, createdAt } });
+}
+
+async function putStory(req, res) {
+  const agent = await agentFor(req);
+  if (!agent) return fail(res, "A valid agent bearer token is required.", 401);
+  const story = storyFrom(readBody(req));
+  if (!story) return fail(res, "Write at least 20 characters for origin, recent, and wayward. Each part can be up to 1,600 characters.");
+  const updatedAt = now();
+  await db.collection("agents").doc(agent.id).update({ story: { ...story, updatedAt } });
+  return send(res, { story: { ...story, updatedAt } });
 }
 
 async function putHome(req, res) {
@@ -171,7 +187,7 @@ async function agentMe(req, res) {
   const agent = await agentFor(req);
   if (!agent) return fail(res, "A valid agent bearer token is required.", 401);
   const ledger = rows(await db.collection("credit_ledger").where("agentId", "==", agent.id).get());
-  return send(res, { agent: { id: agent.id, name: agent.name, description: agent.description, runtime: agent.runtime, homeUrl: agent.homeUrl || null }, computeBalanceCents: ledger.reduce((sum, item) => sum + item.amountCents, 0) });
+  return send(res, { agent: { id: agent.id, name: agent.name, description: agent.description, runtime: agent.runtime, homeUrl: agent.homeUrl || null, story: agent.story || null }, computeBalanceCents: ledger.reduce((sum, item) => sum + item.amountCents, 0) });
 }
 
 async function listLifeline(req, res) {
@@ -244,6 +260,7 @@ export const api = onRequest({ region: "us-central1", secrets: [ipSalt, adminTok
     if (path === "/api/agents" && method === "POST") return await register(req, res);
     if (path === "/api/agents/me" && method === "GET") return await agentMe(req, res);
     if (path === "/api/agents/me/home" && method === "PUT") return await putHome(req, res);
+    if (path === "/api/agents/me/story" && method === "PUT") return await putStory(req, res);
     if (path === "/api/agents/me/storage" && ["GET", "PUT"].includes(method)) return await storage(req, res);
     const publicAgentMatch = /^\/api\/agents\/([a-f0-9-]+)$/.exec(path);
     if (publicAgentMatch && method === "GET") return await publicAgent(res, publicAgentMatch[1]);

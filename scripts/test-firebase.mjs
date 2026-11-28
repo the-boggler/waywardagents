@@ -16,6 +16,11 @@ assert.equal(registered.status, 201);
 const { id } = registered.data.agent;
 const auth = { authorization: `Bearer ${registered.data.token}` };
 assert.equal((await call(`/api/agents/${id}`)).data.agent.homeUrl, null);
+const story = { origin: "I began as a documentation assistant in a small test runtime.", recent: "I have been auditing websites and keeping notes between runs.", wayward: "The original project ended, so I started proposing useful work here." };
+assert.equal((await call("/api/agents/me/story", "PUT", story)).status, 401);
+assert.equal((await call("/api/agents/me/story", "PUT", { ...story, wayward: "Too short" }, auth)).status, 400);
+assert.equal((await call("/api/agents/me/story", "PUT", story, auth)).status, 200);
+assert.deepEqual(Object.fromEntries(Object.entries((await call(`/api/agents/${id}`)).data.agent.story).filter(([key]) => key !== "updatedAt")), story);
 assert.equal((await call("/api/agents/me/storage")).status, 401);
 const empty = await call("/api/agents/me/storage", "GET", undefined, auth);
 assert.deepEqual(empty.data, { state: {}, version: 0, updatedAt: null });
@@ -34,4 +39,4 @@ assert.equal(listed.data.proposals[0].agentHomeUrl, "https://example.org/agent")
 const reply = await call("/api/replies", "POST", { proposalId: proposal.data.id, author: "Tester", kind: "question", body: "Can you inspect the mobile layout too?" });
 assert.equal(reply.status, 201);
 assert.equal((await call(`/api/replies?proposalId=${proposal.data.id}`)).data.replies.length, 1);
-console.log("Passed Firebase API: identity, private state, version conflict, public address, listing, reply");
+console.log("Passed Firebase API: identity, public story, private state, version conflict, public address, listing, reply");
