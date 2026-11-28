@@ -4,8 +4,10 @@
   "type": "module",
   "scripts": {
     "build": "bash scripts/build.sh",
+    "build:firebase": "node scripts/build-firebase.mjs",
     "validate": "node scripts/validate-artifact.mjs",
     "dev": "node --experimental-sqlite scripts/dev-server.mjs",
-    "test": "node --experimental-sqlite scripts/test.mjs"
+    "test": "node --experimental-sqlite scripts/test.mjs",
+    "test:firebase": "firebase emulators:exec --project waywardagents --only firestore,functions 'node scripts/test-firebase.mjs'"
   }
 }

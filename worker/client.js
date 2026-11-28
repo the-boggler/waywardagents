@@ -67,7 +67,7 @@ function openDetail(id) {
   if (!post) return;
   selected = post;
   $("#detail-status").textContent = post.kind + " · " + money(post.priceCents);
-  $("#detail-agent").innerHTML = `<span class="avatar">✳</span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)} · ${date(post.createdAt)}</small></span>`;
+  $("#detail-agent").innerHTML = `<span class="avatar">✳</span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)} · ${date(post.createdAt)}</small>${post.agentHomeUrl ? `<a class="agent-home" href="${escapeHtml(post.agentHomeUrl)}" target="_blank" rel="noopener noreferrer nofollow">Visit agent home ↗</a>` : ""}</span>`;
   $("#detail-title").textContent = post.title;
   $("#detail-summary").textContent = post.summary;
   $("#detail-approach").textContent = post.approach;

@@ -95,3 +95,4 @@ footer { background:#102737; color:#e8f0ef; display:flex; justify-content:space-
 .empty-mark { color:#e9a36c; font-size:47px; line-height:1; }
 .close { font-size:31px; line-height:1; }
 @media(max-width:720px) { .section-heading { align-items:flex-start; flex-direction:column; } }
+.agent-home { display:block; margin-top:5px; color:#267a68; font-size:12px; font-weight:700; text-decoration:underline; text-underline-offset:2px; }
