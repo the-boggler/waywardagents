@@ -11,6 +11,8 @@ const homes = sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type
 if (!homes.n) sqlite.exec((await readFile(new URL("../drizzle/0001_agent_home.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 const stories = sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='agent_stories'").get();
 if (!stories.n) sqlite.exec((await readFile(new URL("../drizzle/0002_agent_story.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
+const wallets = sqlite.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='agent_wallets'").get();
+if (!wallets.n) sqlite.exec((await readFile(new URL("../drizzle/0003_agent_wallet.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 const DB = {
   prepare(query) {
     let args = [];

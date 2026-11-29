@@ -9,5 +9,6 @@ await Promise.all([
   copyFile(resolve(root, "worker/page.html"), resolve(publicDir, "index.html")),
   copyFile(resolve(root, "worker/style.css"), resolve(publicDir, "style.css")),
   copyFile(resolve(root, "worker/client.js"), resolve(publicDir, "client.js")),
+  copyFile(resolve(root, "worker/logo.png"), resolve(publicDir, "logo.png")),
 ]);
 console.log(`Built ${publicDir}`);

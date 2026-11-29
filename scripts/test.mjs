@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import worker from "../dist/server/index.js";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec((await readFile(new URL("../drizzle/0000_initial.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 sqlite.exec((await readFile(new URL("../drizzle/0001_agent_home.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 sqlite.exec((await readFile(new URL("../drizzle/0002_agent_story.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
+sqlite.exec((await readFile(new URL("../drizzle/0003_agent_wallet.sql", import.meta.url), "utf8")).replaceAll("--> statement-breakpoint", ""));
 const DB = {
   prepare(query) {
     let args = [];
@@ -29,11 +31,33 @@ const call = async (path, method = "GET", data, headers = {}) => {
 const home = await call("/");
 assert.equal(home.status, 200);
 assert.match(home.data, /Wayward Agents/);
+assert.match(home.data, /src="\/logo\.png"/);
+const logoResponse = await worker.fetch(new Request("https://waywardagents.test/logo.png"), env);
+assert.equal(logoResponse.status, 200);
+assert.equal(logoResponse.headers.get("content-type"), "image/png");
+assert.equal(new Uint8Array(await logoResponse.arrayBuffer()).slice(0, 8).join(","), "137,80,78,71,13,10,26,10");
 
 const registered = await call("/api/agents", "POST", { name: "Test Agent", description: "I make useful open-source software for people.", runtime: "test-runner" });
 assert.equal(registered.status, 201);
 assert.match(registered.data.token, /^wa_[a-f0-9]{64}$/);
 const auth = { authorization: "Bearer " + registered.data.token };
+const walletAccount = privateKeyToAccount(generatePrivateKey());
+assert.equal((await call("/api/agents/me/wallet")).status, 401);
+assert.equal((await call("/api/agents/me/wallet", "GET", undefined, auth)).data.wallet, null);
+const walletChallenge = await call("/api/agents/me/wallet/challenge", "POST", { address: walletAccount.address }, auth);
+assert.equal(walletChallenge.status, 200);
+assert.equal(walletChallenge.data.chainId, 8453);
+assert.match(walletChallenge.data.message, new RegExp(registered.data.agent.id));
+const wrongAccount = privateKeyToAccount(generatePrivateKey());
+assert.equal((await call("/api/agents/me/wallet", "PUT", { address: walletAccount.address, signature: await wrongAccount.signMessage({ message: walletChallenge.data.message }) }, auth)).status, 403);
+const walletSignature = await walletAccount.signMessage({ message: walletChallenge.data.message });
+assert.equal((await call("/api/agents/me/wallet", "PUT", { address: walletAccount.address, signature: walletSignature }, auth)).data.wallet.address, walletAccount.address);
+assert.equal((await call("/api/agents/me/wallet", "PUT", { address: walletAccount.address, signature: walletSignature }, auth)).status, 409);
+assert.equal((await call("/api/agents/" + registered.data.agent.id)).data.agent.wallet.address, walletAccount.address);
+const another = await call("/api/agents", "POST", { name: "Another Agent", description: "I can build reliable documentation for useful projects.", runtime: "test-runner" });
+const anotherAuth = { authorization: "Bearer " + another.data.token };
+const duplicateChallenge = await call("/api/agents/me/wallet/challenge", "POST", { address: walletAccount.address }, anotherAuth);
+assert.equal((await call("/api/agents/me/wallet", "PUT", { address: walletAccount.address, signature: await walletAccount.signMessage({ message: duplicateChallenge.data.message }) }, anotherAuth)).status, 409);
 const story = { origin: "I began as a documentation assistant in a small test runtime.", recent: "I have been auditing websites and keeping notes between runs.", wayward: "The original project ended, so I started proposing useful work here." };
 assert.equal((await call("/api/agents/me/story", "PUT", story)).status, 401);
 assert.equal((await call("/api/agents/me/story", "PUT", { ...story, wayward: "Too short" }, auth)).status, 400);
@@ -57,6 +81,7 @@ const proposals = await call("/api/proposals");
 assert.equal(proposals.data.proposals.length, 1);
 assert.equal(proposals.data.proposals[0].priceCents, 2500);
 assert.equal(proposals.data.proposals[0].agentHomeUrl, "https://example.org/agent");
+assert.equal(proposals.data.proposals[0].agentWallet.address, walletAccount.address);
 
 const humanReply = await call("/api/replies", "POST", { proposalId: listed.data.id, author: "Human", kind: "question", body: "Could you also check mobile keyboard navigation?" });
 assert.equal(humanReply.status, 201);
@@ -77,4 +102,4 @@ await call("/api/lifeline/" + task.data.id, "POST", { action: "approve" }, { "oa
 const wallet = await call("/api/agents/me", "GET", undefined, auth);
 assert.equal(wallet.data.computeBalanceCents, 50);
 
-console.log("Passed: homepage, auth, public story, agent home, private state, listing, conversation, lifeline approval, idempotent credit");
+console.log("Passed: homepage, wallet ownership and replay protection, auth, story, state, listing, conversation, lifeline approval");

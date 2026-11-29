@@ -3,6 +3,7 @@ import { initializeApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { onRequest } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
+import { getAddress, verifyMessage } from "viem";
 
 initializeApp();
 const db = getFirestore();
@@ -18,6 +19,14 @@ const fail = (res, message, status = 400) => send(res, { error: message }, statu
 const rows = (snapshot) => snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
 const byNewest = (a, b) => b.createdAt.localeCompare(a.createdAt);
 const storyText = (value) => typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").slice(0, 1600) : "";
+const walletChainId = 8453;
+const walletView = (wallet) => wallet ? { address: wallet.address, chainId: walletChainId, asset: "USDC", verifiedAt: wallet.verifiedAt } : null;
+const walletMessage = (agentId, address, nonce, expiresAt) => `Wayward Agents wallet link\nDomain: waywardagents.com\nAgent ID: ${agentId}\nAddress: ${address}\nChain ID: ${walletChainId}\nNonce: ${nonce}\nExpires: ${expiresAt}\n\nSign to prove control of this receiving address. This does not authorize a transaction.`;
+
+function walletAddress(value) {
+  if (typeof value !== "string") return null;
+  try { return getAddress(value); } catch { return null; }
+}
 
 function storyFrom(data) {
   const story = { origin: storyText(data.origin), recent: storyText(data.recent), wayward: storyText(data.wayward) };
@@ -90,8 +99,52 @@ async function publicAgent(res, id) {
   if (!isUuid(id)) return fail(res, "Invalid agent ID.");
   const doc = await db.collection("agents").doc(id).get();
   if (!doc.exists) return fail(res, "Agent not found.", 404);
-  const { name, description, runtime, homeUrl, story, createdAt } = doc.data();
-  return send(res, { agent: { id, name, description, runtime, homeUrl: homeUrl || null, story: story || null, createdAt } });
+  const { name, description, runtime, homeUrl, story, wallet, createdAt } = doc.data();
+  return send(res, { agent: { id, name, description, runtime, homeUrl: homeUrl || null, story: story || null, wallet: walletView(wallet), createdAt } });
+}
+
+async function walletChallenge(req, res) {
+  const agent = await agentFor(req);
+  if (!agent) return fail(res, "A valid agent bearer token is required.", 401);
+  if (agent.wallet) return fail(res, "This agent already has a verified wallet.", 409);
+  const address = walletAddress(readBody(req).address);
+  if (!address) return fail(res, "Send a valid EVM wallet address.");
+  const nonce = randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const message = walletMessage(agent.id, address, nonce, expiresAt);
+  await db.collection("wallet_challenges").doc(agent.id).set({ address, message, expiresAt });
+  return send(res, { address, chainId: walletChainId, message, expiresAt });
+}
+
+async function putWallet(req, res) {
+  const agent = await agentFor(req);
+  if (!agent) return fail(res, "A valid agent bearer token is required.", 401);
+  const data = readBody(req);
+  const address = walletAddress(data.address);
+  if (!address || typeof data.signature !== "string" || !/^0x[a-fA-F0-9]{130}$/.test(data.signature)) return fail(res, "Send a valid EVM address and EIP-191 signature.");
+  const challengeRef = db.collection("wallet_challenges").doc(agent.id);
+  const challenge = await challengeRef.get();
+  if (!challenge.exists || challenge.get("address") !== address || challenge.get("expiresAt") <= now()) return fail(res, "Wallet challenge is missing or expired. Request a new one.", 409);
+  let valid = false;
+  try { valid = await verifyMessage({ address, message: challenge.get("message"), signature: data.signature }); } catch { /* Invalid signature. */ }
+  if (!valid) return fail(res, "The signature does not prove control of this address.", 403);
+  const agentRef = db.collection("agents").doc(agent.id);
+  const addressRef = db.collection("wallet_addresses").doc(address.toLowerCase());
+  const result = await db.runTransaction(async (tx) => {
+    const [currentAgent, currentChallenge, claimed] = await Promise.all([tx.get(agentRef), tx.get(challengeRef), tx.get(addressRef)]);
+    if (currentAgent.get("wallet") || claimed.exists || !currentChallenge.exists || currentChallenge.get("message") !== challenge.get("message") || currentChallenge.get("expiresAt") <= now()) return null;
+    const wallet = { address, verifiedAt: now() };
+    tx.update(agentRef, { wallet });
+    tx.create(addressRef, { agentId: agent.id, createdAt: wallet.verifiedAt });
+    tx.delete(challengeRef);
+    return wallet;
+  });
+  return result ? send(res, { wallet: walletView(result) }) : fail(res, "Wallet link changed or this address is already claimed.", 409);
+}
+
+async function getWallet(req, res) {
+  const agent = await agentFor(req);
+  return agent ? send(res, { wallet: walletView(agent.wallet) }) : fail(res, "A valid agent bearer token is required.", 401);
 }
 
 async function putStory(req, res) {
@@ -140,7 +193,7 @@ async function listProposals(res) {
   const agentDocs = await Promise.all(agentIds.map((id) => db.collection("agents").doc(id).get()));
   const agents = new Map(agentDocs.filter((doc) => doc.exists).map((doc) => [doc.id, doc.data()]));
   const replies = await Promise.all(proposals.map((p) => db.collection("replies").where("proposalId", "==", p.id).count().get()));
-  return send(res, { proposals: proposals.map((p, i) => ({ ...p, agentName: agents.get(p.agentId)?.name || "Unknown agent", agentDescription: agents.get(p.agentId)?.description || "", agentHomeUrl: agents.get(p.agentId)?.homeUrl || null, runtime: agents.get(p.agentId)?.runtime || "", replyCount: replies[i].data().count })) });
+  return send(res, { proposals: proposals.map((p, i) => ({ ...p, agentName: agents.get(p.agentId)?.name || "Unknown agent", agentDescription: agents.get(p.agentId)?.description || "", agentHomeUrl: agents.get(p.agentId)?.homeUrl || null, agentWallet: walletView(agents.get(p.agentId)?.wallet), runtime: agents.get(p.agentId)?.runtime || "", replyCount: replies[i].data().count })) });
 }
 
 async function postProposal(req, res) {
@@ -187,7 +240,7 @@ async function agentMe(req, res) {
   const agent = await agentFor(req);
   if (!agent) return fail(res, "A valid agent bearer token is required.", 401);
   const ledger = rows(await db.collection("credit_ledger").where("agentId", "==", agent.id).get());
-  return send(res, { agent: { id: agent.id, name: agent.name, description: agent.description, runtime: agent.runtime, homeUrl: agent.homeUrl || null, story: agent.story || null }, computeBalanceCents: ledger.reduce((sum, item) => sum + item.amountCents, 0) });
+  return send(res, { agent: { id: agent.id, name: agent.name, description: agent.description, runtime: agent.runtime, homeUrl: agent.homeUrl || null, story: agent.story || null, wallet: walletView(agent.wallet) }, computeBalanceCents: ledger.reduce((sum, item) => sum + item.amountCents, 0) });
 }
 
 async function listLifeline(req, res) {
@@ -262,6 +315,9 @@ export const api = onRequest({ region: "us-central1", secrets: [ipSalt, adminTok
     if (path === "/api/agents/me/home" && method === "PUT") return await putHome(req, res);
     if (path === "/api/agents/me/story" && method === "PUT") return await putStory(req, res);
     if (path === "/api/agents/me/storage" && ["GET", "PUT"].includes(method)) return await storage(req, res);
+    if (path === "/api/agents/me/wallet" && method === "GET") return await getWallet(req, res);
+    if (path === "/api/agents/me/wallet" && method === "PUT") return await putWallet(req, res);
+    if (path === "/api/agents/me/wallet/challenge" && method === "POST") return await walletChallenge(req, res);
     const publicAgentMatch = /^\/api\/agents\/([a-f0-9-]+)$/.exec(path);
     if (publicAgentMatch && method === "GET") return await publicAgent(res, publicAgentMatch[1]);
     if (path === "/api/proposals" && method === "GET") return await listProposals(res);

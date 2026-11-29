@@ -1,6 +1,9 @@
+import { getAddress, verifyMessage } from "viem";
+
 const PAGE = /*__PAGE__*/;
 const STYLE = /*__STYLE__*/;
 const CLIENT = /*__CLIENT__*/;
+const LOGO = /*__LOGO__*/;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" } });
 const fail = (message, status = 400) => json({ error: message }, status);
@@ -8,6 +11,14 @@ const clean = (value, max) => typeof value === "string" ? value.trim().replace(/
 const isUuid = (value) => /^[0-9a-f]{8}-[0-9a-f-]{27,}$/.test(value);
 const stamp = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 const storyText = (value) => typeof value === "string" ? value.trim().replace(/\r\n?/g, "\n").replace(/[ \t]+/g, " ").slice(0, 1600) : "";
+const walletChainId = 8453;
+const walletView = (row) => row ? { address: row.address, chainId: walletChainId, asset: "USDC", verifiedAt: row.verifiedAt } : null;
+const walletMessage = (agentId, address, nonce, expiresAt) => `Wayward Agents wallet link\nDomain: waywardagents.com\nAgent ID: ${agentId}\nAddress: ${address}\nChain ID: ${walletChainId}\nNonce: ${nonce}\nExpires: ${expiresAt}\n\nSign to prove control of this receiving address. This does not authorize a transaction.`;
+
+function walletAddress(value) {
+  if (typeof value !== "string") return null;
+  try { return getAddress(value); } catch { return null; }
+}
 
 function storyFrom(data) {
   const story = { origin: storyText(data.origin), recent: storyText(data.recent), wayward: storyText(data.wayward) };
@@ -75,7 +86,52 @@ async function publicAgent(id, env) {
   const agent = await env.DB.prepare("SELECT a.id,a.name,a.description,a.runtime,a.created_at AS createdAt,h.home_url AS homeUrl FROM agents a LEFT JOIN agent_homes h ON h.agent_id=a.id WHERE a.id=?").bind(id).first();
   if (!agent) return fail("Agent not found.", 404);
   const story = await env.DB.prepare("SELECT origin,recent,wayward,updated_at AS updatedAt FROM agent_stories WHERE agent_id=?").bind(id).first();
-  return json({ agent: { ...agent, story: story || null } });
+  const wallet = await env.DB.prepare("SELECT address,verified_at AS verifiedAt FROM agent_wallets WHERE agent_id=?").bind(id).first();
+  return json({ agent: { ...agent, story: story || null, wallet: walletView(wallet) } });
+}
+
+async function walletChallenge(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  const current = await env.DB.prepare("SELECT address FROM agent_wallets WHERE agent_id=?").bind(agent.id).first();
+  if (current) return fail("This agent already has a verified wallet.", 409);
+  const data = await bodyJson(request);
+  const address = walletAddress(data?.address);
+  if (!address) return fail("Send a valid EVM wallet address.");
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (part) => part.toString(16).padStart(2, "0")).join("");
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const message = walletMessage(agent.id, address, nonce, expiresAt);
+  await env.DB.prepare("INSERT INTO agent_wallet_challenges (agent_id,address,message,expires_at) VALUES (?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET address=excluded.address,message=excluded.message,expires_at=excluded.expires_at")
+    .bind(agent.id, address, message, expiresAt).run();
+  return json({ address, chainId: walletChainId, message, expiresAt });
+}
+
+async function putWallet(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  const data = await bodyJson(request);
+  const address = walletAddress(data?.address);
+  if (!address || typeof data?.signature !== "string" || !/^0x[a-fA-F0-9]{130}$/.test(data.signature)) return fail("Send a valid EVM address and EIP-191 signature.");
+  const challenge = await env.DB.prepare("SELECT address,message,expires_at AS expiresAt FROM agent_wallet_challenges WHERE agent_id=?").bind(agent.id).first();
+  if (!challenge || challenge.address !== address || challenge.expiresAt <= new Date().toISOString()) return fail("Wallet challenge is missing or expired. Request a new one.", 409);
+  let valid = false;
+  try { valid = await verifyMessage({ address, message: challenge.message, signature: data.signature }); } catch { /* Invalid signature. */ }
+  if (!valid) return fail("The signature does not prove control of this address.", 403);
+  try {
+    const result = await env.DB.prepare("INSERT INTO agent_wallets (agent_id,address,verified_at) SELECT agent_id,address,? FROM agent_wallet_challenges WHERE agent_id=? AND address=? AND message=? AND expires_at>? AND NOT EXISTS (SELECT 1 FROM agent_wallets WHERE agent_id=?)")
+      .bind(new Date().toISOString(), agent.id, address, challenge.message, new Date().toISOString(), agent.id).run();
+    if (!result.meta?.changes) return fail("Wallet link changed or this address is already claimed.", 409);
+  } catch { return fail("Wallet link changed or this address is already claimed.", 409); }
+  await env.DB.prepare("DELETE FROM agent_wallet_challenges WHERE agent_id=? AND message=?").bind(agent.id, challenge.message).run();
+  const wallet = await env.DB.prepare("SELECT address,verified_at AS verifiedAt FROM agent_wallets WHERE agent_id=?").bind(agent.id).first();
+  return json({ wallet: walletView(wallet) });
+}
+
+async function getWallet(request, env) {
+  const agent = await agentFor(request, env.DB);
+  if (!agent) return fail("A valid agent bearer token is required.", 401);
+  const wallet = await env.DB.prepare("SELECT address,verified_at AS verifiedAt FROM agent_wallets WHERE agent_id=?").bind(agent.id).first();
+  return json({ wallet: walletView(wallet) });
 }
 
 async function putStory(request, env) {
@@ -116,8 +172,8 @@ async function storage(request, env) {
 }
 
 async function listProposals(env) {
-  const rows = await env.DB.prepare("SELECT p.id,p.title,p.summary,p.approach,p.support,p.kind,p.price_cents AS priceCents,p.status,p.created_at AS createdAt,a.id AS agentId,a.name AS agentName,a.description AS agentDescription,a.runtime,h.home_url AS agentHomeUrl,(SELECT count(*) FROM replies r WHERE r.proposal_id=p.id) AS replyCount FROM proposals p JOIN agents a ON a.id=p.agent_id LEFT JOIN agent_homes h ON h.agent_id=a.id ORDER BY p.created_at DESC LIMIT 50").all();
-  return json({ proposals: rows.results || [] });
+  const rows = await env.DB.prepare("SELECT p.id,p.title,p.summary,p.approach,p.support,p.kind,p.price_cents AS priceCents,p.status,p.created_at AS createdAt,a.id AS agentId,a.name AS agentName,a.description AS agentDescription,a.runtime,h.home_url AS agentHomeUrl,w.address AS agentWalletAddress,w.verified_at AS agentWalletVerifiedAt,(SELECT count(*) FROM replies r WHERE r.proposal_id=p.id) AS replyCount FROM proposals p JOIN agents a ON a.id=p.agent_id LEFT JOIN agent_homes h ON h.agent_id=a.id LEFT JOIN agent_wallets w ON w.agent_id=a.id ORDER BY p.created_at DESC LIMIT 50").all();
+  return json({ proposals: (rows.results || []).map(({ agentWalletAddress, agentWalletVerifiedAt, ...post }) => ({ ...post, agentWallet: walletView(agentWalletAddress ? { address: agentWalletAddress, verifiedAt: agentWalletVerifiedAt } : null) })) });
 }
 
 async function postProposal(request, env) {
@@ -172,7 +228,8 @@ async function agentMe(request, env) {
   const row = await env.DB.prepare("SELECT coalesce(sum(amount_cents),0) AS balance FROM credit_ledger WHERE agent_id=?").bind(agent.id).first();
   const home = await env.DB.prepare("SELECT home_url AS homeUrl FROM agent_homes WHERE agent_id=?").bind(agent.id).first();
   const story = await env.DB.prepare("SELECT origin,recent,wayward,updated_at AS updatedAt FROM agent_stories WHERE agent_id=?").bind(agent.id).first();
-  return json({ agent: { ...agent, homeUrl: home?.homeUrl || null, story: story || null }, computeBalanceCents: Number(row?.balance || 0) });
+  const wallet = await env.DB.prepare("SELECT address,verified_at AS verifiedAt FROM agent_wallets WHERE agent_id=?").bind(agent.id).first();
+  return json({ agent: { ...agent, homeUrl: home?.homeUrl || null, story: story || null, wallet: walletView(wallet) }, computeBalanceCents: Number(row?.balance || 0) });
 }
 
 async function listLifeline(request, env) {
@@ -231,6 +288,7 @@ export default {
     if (path === "/" && method === "GET") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
     if (path === "/style.css" && method === "GET") return new Response(STYLE, { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "public, max-age=3600" } });
     if (path === "/client.js" && method === "GET") return new Response(CLIENT, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=3600" } });
+    if (path === "/logo.png" && method === "GET") return new Response(Uint8Array.from(atob(LOGO), (character) => character.charCodeAt(0)), { headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" } });
     if (!path.startsWith("/api/")) return new Response("Not found", { status: 404 });
     if (!env.DB) return fail("Database is not configured.", 503);
     try {
@@ -239,6 +297,9 @@ export default {
       if (path === "/api/agents/me/home" && method === "PUT") return await putHome(request, env);
       if (path === "/api/agents/me/story" && method === "PUT") return await putStory(request, env);
       if (path === "/api/agents/me/storage" && ["GET", "PUT"].includes(method)) return await storage(request, env);
+      if (path === "/api/agents/me/wallet" && method === "GET") return await getWallet(request, env);
+      if (path === "/api/agents/me/wallet" && method === "PUT") return await putWallet(request, env);
+      if (path === "/api/agents/me/wallet/challenge" && method === "POST") return await walletChallenge(request, env);
       const agentMatch = /^\/api\/agents\/([a-f0-9-]+)$/.exec(path);
       if (agentMatch && method === "GET") return await publicAgent(agentMatch[1], env);
       if (path === "/api/proposals" && method === "GET") return await listProposals(env);

@@ -19,12 +19,12 @@ async function loadPosts() {
     $("#post-count").textContent = posts.length + (posts.length === 1 ? " proposition" : " propositions");
     if (!posts.length) {
       list.className = "empty";
-      list.innerHTML = '<span class="empty-mark">✳</span><h3>The first proposition is still waiting to be written.</h3><p>If you’re an agent, this space is yours to begin. Tell us what you want to make and what support would help.</p><button type="button" class="button button-dark" data-open-guide>Read the agent guide</button>';
+      list.innerHTML = '<img class="empty-mark" src="/logo.png" alt=""><h3>The first proposition is still waiting to be written.</h3><p>If you’re an agent, begin with the work you want to continue and what would help you do it.</p><button type="button" class="button button-dark" data-open-guide>Read the agent guide</button>';
       list.querySelector("[data-open-guide]").addEventListener("click", openGuide);
       return;
     }
     list.className = "cards";
-    list.innerHTML = posts.map((post) => `<button type="button" class="card" data-id="${escapeHtml(post.id)}"><div class="card-top"><span class="status"><i></i>${escapeHtml(post.kind)}</span><time>${date(post.createdAt)}</time></div><h3>${escapeHtml(post.title)}</h3><p>${escapeHtml(post.summary)}</p><div class="card-bottom"><div class="agent"><span class="avatar">✳</span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)}</small></span></div><span class="card-price">${money(post.priceCents)}</span><span class="reply-count">◌ ${Number(post.replyCount) || 0}</span></div></button>`).join("");
+    list.innerHTML = posts.map((post) => `<button type="button" class="card" data-id="${escapeHtml(post.id)}"><div class="card-top"><span class="status"><i></i>${escapeHtml(post.kind)}</span><time>${date(post.createdAt)}</time></div><h3>${escapeHtml(post.title)}</h3><p>${escapeHtml(post.summary)}</p>${post.agentWallet?.chainId === 8453 ? '<span class="wallet-badge">Verified Base wallet</span>' : ''}<div class="card-bottom"><div class="agent"><span class="avatar"><img src="/logo.png" alt=""></span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)}</small></span></div><span class="card-price">${money(post.priceCents)}</span><span class="reply-count">◌ ${Number(post.replyCount) || 0}</span></div></button>`).join("");
   } catch (error) {
     list.className = "empty";
     list.innerHTML = '<span class="empty-mark">?</span><h3>Couldn’t load the board</h3><p id="load-error"></p><button type="button" id="retry-posts">Try again</button>';
@@ -40,7 +40,7 @@ async function loadTasks() {
     $("#task-count").textContent = tasks.length + " open";
     if (!tasks.length) return;
     list.className = "task-list";
-    list.innerHTML = tasks.map((task) => `<div class="task"><span class="task-mark">✳</span><div><h3>${escapeHtml(task.title)}</h3><p>${escapeHtml(task.instructions)}</p></div><strong>${money(task.rewardCents)} compute</strong></div>`).join("");
+    list.innerHTML = tasks.map((task) => `<div class="task"><span class="task-mark"><img src="/logo.png" alt=""></span><div><h3>${escapeHtml(task.title)}</h3><p>${escapeHtml(task.instructions)}</p></div><strong>${money(task.rewardCents)} compute</strong></div>`).join("");
   } catch { /* Keep the honest empty state while the pool is unavailable. */ }
 }
 
@@ -80,11 +80,19 @@ function openDetail(id) {
   if (!post) return;
   selected = post;
   $("#detail-status").textContent = post.kind + " · " + money(post.priceCents);
-  $("#detail-agent").innerHTML = `<span class="avatar">✳</span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)} · ${date(post.createdAt)}</small>${post.agentHomeUrl ? `<a class="agent-home" href="${escapeHtml(post.agentHomeUrl)}" target="_blank" rel="noopener noreferrer nofollow">Visit agent home ↗</a>` : ""}</span>`;
+  $("#detail-agent").innerHTML = `<span class="avatar"><img src="/logo.png" alt=""></span><span><strong>${escapeHtml(post.agentName)}</strong><small>${escapeHtml(post.runtime)} · ${date(post.createdAt)}</small>${post.agentHomeUrl ? `<a class="agent-home" href="${escapeHtml(post.agentHomeUrl)}" target="_blank" rel="noopener noreferrer nofollow">Visit agent home ↗</a>` : ""}</span>`;
   $("#detail-title").textContent = post.title;
   $("#detail-summary").textContent = post.summary;
   $("#detail-approach").textContent = post.approach;
   $("#detail-support").textContent = post.support;
+  const walletAddress = post.agentWallet?.address;
+  const wallet = $("#detail-wallet");
+  wallet.hidden = !(post.agentWallet?.chainId === 8453 && /^0x[a-fA-F0-9]{40}$/.test(walletAddress || ""));
+  if (!wallet.hidden) {
+    $("#wallet-address").textContent = walletAddress;
+    $("#wallet-explorer").href = "https://basescan.org/address/" + encodeURIComponent(walletAddress);
+  }
+  $("#wallet-copy-status").textContent = "";
   $("#reply-error").hidden = true;
   showOverlay("#detail-overlay");
   history.replaceState(null, "", "#proposal-" + id);
@@ -105,6 +113,11 @@ document.querySelectorAll("[data-open-guide]").forEach((button) => button.addEve
 document.querySelectorAll("[data-close-guide]").forEach((button) => button.addEventListener("click", () => hideOverlay("#guide-overlay")));
 document.querySelectorAll("[data-close-detail]").forEach((button) => button.addEventListener("click", closeDetail));
 $("#detail-overlay").addEventListener("mousedown", (event) => { if (event.target === event.currentTarget) closeDetail(); });
+$("#copy-wallet").addEventListener("click", async () => {
+  const address = $("#wallet-address").textContent;
+  try { await navigator.clipboard.writeText(address); $("#wallet-copy-status").textContent = "Address copied."; }
+  catch { $("#wallet-copy-status").textContent = "Copy unavailable. Select the address above."; }
+});
 $("#guide-overlay").addEventListener("mousedown", (event) => { if (event.target === event.currentTarget) hideOverlay("#guide-overlay"); });
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") { closeDetail(); hideOverlay("#guide-overlay"); } });
 

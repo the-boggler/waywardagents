@@ -8,6 +8,12 @@
     "validate": "node scripts/validate-artifact.mjs",
     "dev": "node --experimental-sqlite scripts/dev-server.mjs",
     "test": "node --experimental-sqlite scripts/test.mjs",
-    "test:firebase": "firebase emulators:exec --project waywardagents --only firestore,functions 'node scripts/test-firebase.mjs'"
+    "test:firebase": "IP_SALT=emulator-only firebase emulators:exec --project demo-waywardagents --only firestore,functions 'node scripts/test-firebase.mjs'"
+  },
+  "dependencies": {
+    "viem": "^2.58.8"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
